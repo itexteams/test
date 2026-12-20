@@ -1263,24 +1263,45 @@
       };
       initAuth();
 
+      let uiShown = false;
+      const showMainUI = () => {
+        if (uiShown) return;
+        uiShown = true;
+        document.getElementById('loading').classList.add('hidden');
+        const urlParams = new URLSearchParams(window.location.search);
+        const examFromUrl = urlParams.get('exam');
+        if (examFromUrl) {
+          document.getElementById('view-auth').classList.add('hidden');
+          document.getElementById('student-view').classList.remove('hidden');
+          document.getElementById('s-exam-id').value = examFromUrl;
+          setTimeout(() => { window.checkExam(); }, 300);
+        } else {
+          document.getElementById('view-auth').classList.remove('hidden');
+        }
+      };
+
+      // Tự động mở giao diện sau 2 giây dù Firebase chưa phản hồi hoặc mở qua file://
+      const authFallbackTimer = setTimeout(() => {
+        if (!uiShown) {
+          const badge = document.getElementById('auth-cloud-badge');
+          if (badge) badge.innerHTML = '<span class="cloud-dot"></span><span>Cục bộ / Đang chờ mạng</span>';
+          const infoAuth = document.getElementById('user-info-auth');
+          if (infoAuth) infoAuth.innerText = 'Chế độ chờ kết nối';
+          const infoTop = document.getElementById('user-info');
+          if (infoTop) infoTop.innerText = 'Cục bộ';
+          showMainUI();
+        }
+      }, 2000);
+
       onAuthStateChanged(auth, (user) => {
         if (user) {
+          clearTimeout(authFallbackTimer);
           userId = user.uid;
           document.getElementById('user-info').innerText = `ID: ${userId.substring(0,6)}...`;
           document.getElementById('user-info-auth').innerText = `Kết nối: ${userId.substring(0,6)}...`;
-          document.getElementById('loading').classList.add('hidden');
-
-          // Tự động nhận diện link từ mã QR ?exam=...
-          const urlParams = new URLSearchParams(window.location.search);
-          const examFromUrl = urlParams.get('exam');
-          if (examFromUrl) {
-            document.getElementById('view-auth').classList.add('hidden');
-            document.getElementById('student-view').classList.remove('hidden');
-            document.getElementById('s-exam-id').value = examFromUrl;
-            setTimeout(() => { window.checkExam(); }, 300);
-          } else {
-            document.getElementById('view-auth').classList.remove('hidden');
-          }
+          const badge = document.getElementById('auth-cloud-badge');
+          if (badge) badge.innerHTML = '<span class="cloud-dot"></span><span>Online • Firebase</span>';
+          showMainUI();
         }
       });
     } else {
@@ -1832,6 +1853,8 @@
       if (!isFirebaseConfigured()) { customAlert("Lỗi: Firebase chưa được cấu hình."); btn.disabled = false; return; }
       try {
         const tName = document.getElementById('t-name').value.trim();
+        const tTime = document.getElementById('t-time').value;
+        const tMaxAttempts = document.getElementById('t-max-attempts').value;
         if (!tName) throw new Error("Vui lòng nhập tên giáo viên.");
         const pickTN = parseInt(document.getElementById('pick-tn').value) || 0;
         const pickTF = parseInt(document.getElementById('pick-tf').value) || 0;
@@ -1842,4 +1865,497 @@
 
         const bankToUpload = window.qBank.map(q => {
           if (!q.qImg && !q.isLatex) throw new Error("Có câu hỏi bị thiếu ảnh/nội dung đề bài!");
-          let answerData = q.type ===
+          let answerData = {};
+          if (q.type === 'mcq' || q.type === 'short_answer') {
+            answerData = { answer: String(q.ans || '').trim().toUpperCase() };
+          } else if (q.type === 'true_false') {
+            answerData = { answers: String(q.ans || '').replace(/[^ĐS]/gi, '').toUpperCase().split('') };
+          }
+          return {
+            type: q.type || 'mcq',
+            img_data: q.qImg || '',
+            da_img_data: q.sImg || '',
+            is_latex: q.isLatex || false,
+            q_text: q.qText || '',
+            s_text: q.sText || '',
+            q_options: q.options || [],
+            ...answerData
+          };
+        });
+
+        const scoring = {
+          mcq: parseFloat(document.getElementById('score-mcq').value) || 0,
+          sa: parseFloat(document.getElementById('score-sa').value) || 0,
+          tf_1: parseFloat(document.getElementById('score-tf1').value) || 0,
+          tf_2: parseFloat(document.getElementById('score-tf2').value) || 0,
+          tf_3: parseFloat(document.getElementById('score-tf3').value) || 0,
+          tf_4: parseFloat(document.getElementById('score-tf4').value) || 0,
+        };
+
+        const examId = Math.random().toString(36).substring(2, 8).toUpperCase();
+        const examMetadata = {
+          teacher: tName, time: parseInt(tTime), max_attempts: parseInt(tMaxAttempts) || 1,
+          start_time: document.getElementById('t-start-time').value || null,
+          end_time: document.getElementById('t-end-time').value || null,
+          allow_review: document.getElementById('t-review').checked,
+          view_score: document.getElementById('t-show-score').checked,
+          scoring, bank_count: bankToUpload.length, question_count: totalPick,
+          pick_rules: { mcq: pickTN, true_false: pickTF, short_answer: pickSA },
+          created_at: new Date().toISOString()
+        };
+
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_exams', examId), examMetadata);
+        const writePromises = bankToUpload.map((q, index) => setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_questions', `${examId}_${index}`), q));
+        await Promise.all(writePromises);
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_results', examId), { results: [] });
+
+        const examLink = window.location.origin + window.location.pathname + "?exam=" + examId;
+        customAlert(`
+          <p class="mb-2 font-semibold">✅ Tạo Ngân hàng và Mã đề thành công!</p>
+          <p class="text-xl font-extrabold text-[#0f8f5c] p-2 bg-[#f1f8f5] rounded-lg border border-[#b6e3ce] mb-3">MÃ ĐỀ: ${examId}</p>
+          <div class="flex flex-col items-center bg-[#f8fbf9] p-3 rounded-xl border border-[#dce6e1]">
+            <p class="text-sm font-bold text-[#0b4a33] mb-2">Mã QR cho học sinh vào thi:</p>
+            <div id="qr-code-container" class="bg-white p-2 rounded-lg shadow-sm"></div>
+            <p class="text-xs text-[#0f8f5c] mt-2 text-center break-all w-full font-mono">${examLink}</p>
+          </div>
+          <p class="mt-3 text-xs text-gray-500">Đề sẽ bốc ngẫu nhiên ${totalPick} câu cho mỗi học sinh.</p>
+        `, "THÀNH CÔNG", () => { window.location.href = window.location.pathname; });
+
+        setTimeout(() => {
+          new QRCode(document.getElementById("qr-code-container"), {
+            text: examLink, width: 160, height: 160,
+            colorDark: "#064231", colorLight: "#ffffff", correctLevel: QRCode.CorrectLevel.H
+          });
+        }, 100);
+      } catch (e) {
+        customAlert(e.message, "Lỗi Lưu Đề Thi");
+        btn.disabled = false; btn.innerText = "💾 LƯU & TẠO MÃ QR";
+      }
+    };
+
+    /* --- XỬ LÝ LÀM BÀI PHÍA HỌC SINH --- */
+    window.checkExam = async () => {
+      if (!isFirebaseConfigured()) return customAlert("Lỗi: Firebase chưa được cấu hình.");
+      const examId = document.getElementById('s-exam-id').value.trim().toUpperCase();
+      if (!examId) return customAlert("Vui lòng nhập mã đề");
+      const btn = document.getElementById('btn-check-exam');
+      if (btn) { btn.innerText = "Đang kiểm tra..."; btn.disabled = true; }
+      try {
+        const docSnap = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_exams', examId));
+        if (!docSnap.exists()) throw new Error("Mã đề không tồn tại");
+        currentExamData = docSnap.data(); currentExamData.id = examId;
+        const now = new Date();
+        if (currentExamData.start_time && now < new Date(currentExamData.start_time)) throw new Error("Đề thi chưa mở.");
+        if (currentExamData.end_time && now > new Date(currentExamData.end_time)) throw new Error("Đề thi đã đóng.");
+        const attemptKey = `itex_attempt_${examId}`;
+        let currentAttempts = parseInt(localStorage.getItem(attemptKey)) || 0;
+        const maxAttempts = currentExamData.max_attempts || 1;
+        const remaining = maxAttempts - currentAttempts;
+        const btnStart = document.getElementById('btn-start-exam');
+        let attemptMsg = "";
+        if (remaining <= 0) {
+          attemptMsg = `<div class="text-red-600 font-bold text-sm mt-1">⛔ Thiết bị này đã hết lượt vào thi (${maxAttempts}/${maxAttempts} lần).</div>`;
+          btnStart.disabled = true; btnStart.classList.add('opacity-50', 'cursor-not-allowed');
+        } else {
+          attemptMsg = `<div class="text-[#1565c0] font-bold text-sm mt-1">Lưu ý: Thiết bị này còn ${remaining} lượt đăng nhập.</div>`;
+          btnStart.disabled = false; btnStart.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+        let timeLimitMsg = "";
+        if (currentExamData.end_time) {
+          const et = new Date(currentExamData.end_time);
+          const timeStr = `${et.getHours().toString().padStart(2,'0')}:${et.getMinutes().toString().padStart(2,'0')}:${et.getSeconds().toString().padStart(2,'0')} ${et.getDate()}/${et.getMonth()+1}/${et.getFullYear()}`;
+          timeLimitMsg = `<div class="text-[#d32f2f] text-sm font-semibold mt-1">⏰ Hạn chót thu bài: ${timeStr}</div>`;
+        }
+        document.getElementById('student-entry').classList.add('hidden');
+        document.getElementById('student-info-form').classList.remove('hidden');
+        document.getElementById('exam-info-display').innerHTML = `
+          <div class="text-[#0f8f5c] font-extrabold text-lg">Đề của GV: ${currentExamData.teacher}</div>
+          <div class="text-[#0b5d40] font-semibold text-sm mt-1">Thời gian làm bài: ${currentExamData.time} phút</div>
+          ${timeLimitMsg}${attemptMsg}
+        `;
+      } catch (e) { customAlert(e.message, "KHÔNG THỂ VÀO THI"); }
+      finally { if (btn) { btn.disabled = false; btn.innerText = "Kiểm Tra Mã Đề"; } }
+    };
+
+    window.startExam = async (event) => {
+      const sbd = document.getElementById('s-sbd').value.trim();
+      const name = document.getElementById('s-name').value.trim();
+      const sClass = document.getElementById('s-class').value.trim();
+      if (!sbd || !name) return customAlert("Vui lòng điền tối thiểu SBD và Họ tên học sinh");
+      const btn = event.target; btn.innerText = "Đang lấy đề ngẫu nhiên..."; btn.disabled = true;
+      try {
+        const attemptKey = `itex_attempt_${currentExamData.id}`;
+        let currentAttempts = parseInt(localStorage.getItem(attemptKey)) || 0;
+        const maxAttempts = currentExamData.max_attempts || 1;
+        if (currentAttempts >= maxAttempts) return customAlert(`Thiết bị của bạn đã hết lượt truy cập vào mã đề này (Tối đa ${maxAttempts} lần).`, "HẾT LƯỢT THI");
+        const qPromises = [];
+        for (let i = 0; i < currentExamData.bank_count; i++) qPromises.push(getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_questions', `${currentExamData.id}_${i}`)));
+        const bankQuestions = (await Promise.all(qPromises)).map(s => s.data());
+        const groups = { mcq: [], true_false: [], short_answer: [] };
+        bankQuestions.forEach((q, idx) => { groups[q.type].push({ ...q, originalIdx: idx }); });
+        const shuffle = (arr) => arr.sort(() => Math.random() - 0.5);
+        const rules = currentExamData.pick_rules;
+        currentExamData.shuffledQuestions = [
+          ...shuffle(groups.mcq).slice(0, rules.mcq),
+          ...shuffle(groups.true_false).slice(0, rules.true_false),
+          ...shuffle(groups.short_answer).slice(0, rules.short_answer)
+        ];
+        window.currentSessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+        window.currentProgress = new Array(currentExamData.question_count).fill(false);
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_tracking', currentExamData.id, 'sessions', window.currentSessionId), {
+          sbd, name, class_: sClass, status: 'testing', progress: window.currentProgress, violation_count: 0, updatedAt: new Date().toISOString()
+        });
+        localStorage.setItem(attemptKey, currentAttempts + 1);
+        document.getElementById('student-info-form').classList.add('hidden');
+        document.getElementById('taking-exam').classList.remove('hidden');
+        document.getElementById('display-s-name').innerText = name;
+        document.getElementById('display-s-sbd').innerText = sbd;
+        violationCount = 0; enterFullscreen();
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+        examStartTime = new Date(); isExamInProgress = true; baseScreenHeight = window.innerHeight;
+        renderStudentQuestions(); startTimer(currentExamData.time); initUnansweredTracker(currentExamData.question_count);
+      } catch (e) { customAlert("Lỗi tải đề thi: " + e.message); btn.innerText = "🚀 BẮT ĐẦU LÀM BÀI"; btn.disabled = false; }
+    };
+
+    const renderStudentQuestions = () => {
+      const container = document.getElementById('exam-questions-render'); container.innerHTML = '';
+      currentExamData.shuffledQuestions.forEach((q, i) => {
+        let inputHtml = '';
+        if (q.type === 'mcq') {
+          if (q.is_latex && q.q_options && q.q_options.length > 0) {
+            inputHtml = `<div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-4">
+              ${['A','B','C','D'].map((opt, idx) => `<button type="button" onclick="selectMCQ(${i}, '${opt}')" id="btn-mcq-${i}-${opt}" class="option-btn flex items-center text-left"><span class="font-bold mr-3 text-lg">${opt}.</span><span class="latex-content text-gray-800">${q.q_options[idx] || ''}</span></button>`).join('')}
+            </div><input type="hidden" id="ans-${i}">`;
+          } else {
+            inputHtml = `<div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">${['A','B','C','D'].map(opt => `<button type="button" onclick="selectMCQ(${i}, '${opt}')" id="btn-mcq-${i}-${opt}" class="option-btn text-center justify-center flex font-bold text-lg">${opt}</button>`).join('')}</div><input type="hidden" id="ans-${i}">`;
+          }
+        } else if (q.type === 'short_answer') {
+          inputHtml = `<div class="mt-4"><input type="text" id="ans-${i}" class="input-field py-3.5 text-center text-lg font-bold" placeholder="Nhập đáp án của bạn..." oninput="checkSAProgress(${i}, this)"></div>`;
+        } else if (q.type === 'true_false') {
+          if (q.is_latex && q.q_options && q.q_options.length > 0) {
+            inputHtml = `<div class="mt-4 grid grid-cols-1 gap-3">${['a','b','c','d'].map((label, j) => `<div class="flex items-center justify-between border border-[#dce6e1] p-4 rounded-xl bg-white hover:bg-[#f1f8f5] cursor-pointer" onclick="document.getElementById('tf-${i}-${j}').click()"><div class="flex items-start mr-4"><span class="font-bold text-[#0b4a33] mr-3 whitespace-nowrap">Ý ${label}:</span><span class="latex-content text-gray-800">${q.q_options[j] || ''}</span></div><label class="inline-flex items-center cursor-pointer flex-shrink-0"><input type="checkbox" id="tf-${i}-${j}" class="w-5 h-5 accent-[#0f8f5c]" onclick="event.stopPropagation(); checkTFProgress(${i})"><span class="ml-2 font-bold text-sm text-gray-700">Đúng</span></label></div>`).join('')}</div>`;
+          } else {
+            inputHtml = `<div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">${['a','b','c','d'].map((label, j) => `<div class="flex items-center justify-between border border-[#dce6e1] p-4 rounded-xl bg-[#f8fbf9] hover:bg-[#f1f8f5] cursor-pointer" onclick="document.getElementById('tf-${i}-${j}').click()"><span class="font-bold text-base uppercase">Ý ${label}</span><label class="inline-flex items-center cursor-pointer"><input type="checkbox" id="tf-${i}-${j}" class="w-5 h-5 accent-[#0f8f5c]" onclick="event.stopPropagation(); checkTFProgress(${i})"><span class="ml-2 font-bold text-sm">Đúng</span></label></div>`).join('')}</div>`;
+          }
+        }
+        let mediaHtml = q.is_latex
+          ? `<div class="text-gray-800 text-base mb-2 p-4 bg-[#f8fbf9] rounded-xl latex-content border border-[#dce6e1] leading-relaxed">${q.q_text}${q.img_data ? `<img src="data:image/png;base64,${q.img_data}" class="max-h-64 object-contain rounded border mt-3 mx-auto block">` : ''}</div>`
+          : `<img src="data:image/png;base64,${q.img_data}" class="max-h-64 object-contain rounded border mb-4 w-full">`;
+        const div = document.createElement('div');
+        div.className = "card w-full overflow-hidden"; div.id = `question-card-${i}`;
+        div.innerHTML = `<div class="mb-3 flex items-center gap-2"><span class="bg-[#e6f5ee] text-[#0b5d40] px-2.5 py-1 rounded-full text-xs font-bold uppercase">${q.type === 'mcq' ? 'Trắc nghiệm' : q.type === 'true_false' ? 'Đúng/Sai' : 'Trả lời ngắn'}</span><h4 class="font-extrabold text-[#10241d] text-lg">Câu ${i + 1}</h4></div>${mediaHtml}${inputHtml}`;
+        container.appendChild(div);
+      });
+      setTimeout(() => { if (window.MathJax) MathJax.typesetPromise(); }, 100);
+    };
+
+    window.selectMCQ = (qIdx, opt) => {
+      ['A','B','C','D'].forEach(o => { const btn = document.getElementById(`btn-mcq-${qIdx}-${o}`); if (btn) btn.classList.remove('selected'); });
+      const btnSelected = document.getElementById(`btn-mcq-${qIdx}-${opt}`); if (btnSelected) btnSelected.classList.add('selected');
+      const ansEl = document.getElementById(`ans-${qIdx}`); if (ansEl) ansEl.value = opt;
+      updateProgress(qIdx, true);
+    };
+
+    let progressTimeout = null;
+    window.updateProgress = (idx, isAnswered) => {
+      if (!window.currentSessionId || !currentExamData) return;
+      window.currentProgress[idx] = isAnswered;
+      const circle = document.getElementById(`tracker-circle-${idx}`); if (circle) circle.classList.toggle('answered', isAnswered);
+      document.getElementById('unanswered-tracker').classList.toggle('translate-y-full', window.currentProgress.every(v => v === true));
+      if (progressTimeout) clearTimeout(progressTimeout);
+      progressTimeout = setTimeout(() => {
+        updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_tracking', currentExamData.id, 'sessions', window.currentSessionId), {
+          progress: window.currentProgress, updatedAt: new Date().toISOString()
+        }).catch(()=>{});
+      }, 1000);
+    };
+    window.checkSAProgress = (idx, inputEl) => { updateProgress(idx, inputEl.value.trim().length > 0); };
+    window.checkTFProgress = (idx) => { updateProgress(idx, [0,1,2,3].some(j => document.getElementById(`tf-${idx}-${j}`).checked)); };
+
+    window.initUnansweredTracker = (totalQ) => {
+      const trackerDiv = document.getElementById('unanswered-circles'); trackerDiv.innerHTML = '';
+      for (let i = 0; i < totalQ; i++) {
+        const circle = document.createElement('div');
+        circle.id = `tracker-circle-${i}`; circle.className = 'q-circle'; circle.innerText = i + 1;
+        circle.onclick = () => {
+          const qCard = document.getElementById(`question-card-${i}`);
+          if (qCard) { qCard.scrollIntoView({ behavior: 'smooth', block: 'center' }); qCard.classList.add('highlight-question'); setTimeout(() => qCard.classList.remove('highlight-question'), 1500); }
+        };
+        trackerDiv.appendChild(circle);
+      }
+      document.getElementById('unanswered-tracker').classList.remove('translate-y-full');
+    };
+
+    const startTimer = (minutes) => {
+      let time = minutes * 60; const display = document.getElementById('timer');
+      examTimer = setInterval(() => {
+        const m = Math.floor(time / 60), s = time % 60;
+        display.innerText = `${m < 10 ? '0'+m : m}:${s < 10 ? '0'+s : s}`;
+        if (time <= 0) { clearInterval(examTimer); customAlert("HẾT THỜI GIAN LÀM BÀI! Tự động nộp bài."); submitExam(); }
+        time--;
+      }, 1000);
+    };
+
+    window.submitExam = async () => {
+      isExamInProgress = false;
+      document.getElementById('unanswered-tracker').classList.add('translate-y-full');
+      clearInterval(examTimer);
+      document.getElementById('btn-submit').disabled = true; document.getElementById('btn-submit').innerText = "Đang chấm...";
+      exitFullscreen(); document.removeEventListener("visibilitychange", handleVisibilityChange);
+
+      const questions = currentExamData.shuffledQuestions, scoring = currentExamData.scoring || {};
+      const s_mcq = parseFloat(scoring.mcq) || 0.25, s_sa = parseFloat(scoring.sa) || 0.5;
+      const s_tf1 = parseFloat(scoring.tf_1) || 0.1, s_tf2 = parseFloat(scoring.tf_2) || 0.25, s_tf3 = parseFloat(scoring.tf_3) || 0.5, s_tf4 = parseFloat(scoring.tf_4) || 1.0;
+      let totalScore = 0, userAnswers = [];
+      const detailedResult = new Array(questions.length).fill(false), detailedScores = new Array(questions.length).fill(null);
+
+      questions.forEach((q, i) => {
+        let score = 0, uAns = null, isCorrect = false;
+        if (q.type === 'mcq') {
+          uAns = (document.getElementById(`ans-${i}`)?.value || '').trim().toUpperCase();
+          if (uAns !== '' && uAns === String(q.answer || '').trim().toUpperCase()) { score = s_mcq; isCorrect = true; }
+        } else if (q.type === 'short_answer') {
+          uAns = (document.getElementById(`ans-${i}`)?.value || '').trim();
+          if (uAns !== '' && uAns.toLowerCase().replace(/\s/g, '') === String(q.answer || '').toLowerCase().replace(/\s/g, '')) { score = s_sa; isCorrect = true; }
+        } else if (q.type === 'true_false') {
+          uAns = []; let correctCount = 0; const validAnswers = q.answers || [];
+          for (let j = 0; j < 4; j++) {
+            const val = document.getElementById(`tf-${i}-${j}`)?.checked ? 'Đ' : 'S';
+            uAns.push(val);
+            if (validAnswers[j] && val === String(validAnswers[j]).toUpperCase()) correctCount++;
+          }
+          if (correctCount === 1) score = s_tf1; if (correctCount === 2) score = s_tf2; if (correctCount === 3) score = s_tf3; if (correctCount === 4) { score = s_tf4; isCorrect = true; }
+        }
+        totalScore += score;
+        userAnswers.push({ qIdx: i, type: q.type, uAns, score, isCorrect, qData: q });
+        detailedResult[i] = isCorrect;
+        detailedScores[i] = { score, max: q.type === 'mcq' ? s_mcq : q.type === 'short_answer' ? s_sa : s_tf4 };
+      });
+
+      if (window.currentSessionId) {
+        updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_tracking', currentExamData.id, 'sessions', window.currentSessionId), {
+          status: 'completed', score: totalScore, updatedAt: new Date().toISOString()
+        }).catch(()=>{});
+      }
+
+      const submitTime = new Date();
+      let durationStr = "N/A", startTimeStr = "N/A";
+      if (examStartTime) { const diffSecs = Math.floor((submitTime - examStartTime) / 1000); durationStr = `${Math.floor(diffSecs / 60)}p ${diffSecs % 60}s`; startTimeStr = examStartTime.toISOString(); }
+      const resultObj = {
+        sbd: document.getElementById('s-sbd').value.trim(), name: document.getElementById('s-name').value,
+        school: document.getElementById('s-school').value, class_: document.getElementById('s-class').value,
+        score: totalScore, violation_count: violationCount, details: detailedResult, detailed_scores: detailedScores,
+        startedAt: startTimeStr, duration: durationStr, submittedAt: submitTime.toISOString()
+      };
+
+      try {
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_results', currentExamData.id), { results: arrayUnion(resultObj) });
+        document.getElementById('taking-exam').classList.add('hidden');
+        document.getElementById('student-result').classList.remove('hidden');
+        if (currentExamData.view_score !== false) {
+          document.getElementById('score-display-box').classList.remove('hidden');
+          document.getElementById('score-hidden-msg').classList.add('hidden');
+          document.getElementById('final-score').innerText = totalScore.toFixed(2);
+        } else {
+          document.getElementById('score-display-box').classList.add('hidden');
+          document.getElementById('score-hidden-msg').classList.remove('hidden');
+        }
+        if (currentExamData.allow_review) {
+          const container = document.getElementById('review-questions');
+          document.getElementById('review-section').classList.remove('hidden');
+          userAnswers.forEach((item, i) => {
+            const q = item.qData; const div = document.createElement('div');
+            div.className = `p-4 rounded-xl border-l-4 mb-4 ${item.isCorrect ? 'bg-[#ecfdf5] border-[#0f8f5c]' : 'bg-[#fef2f2] border-[#d32f2f]'}`;
+            let mediaHtml = '';
+            if (q.is_latex) {
+              let optionsHtml = '';
+              if (q.q_options && q.q_options.length > 0) {
+                if (q.type === 'mcq') optionsHtml = `<div class="grid grid-cols-1 md:grid-cols-2 gap-2 mt-3">${['A','B','C','D'].map((opt, idx) => `<div class="p-2.5 border rounded-lg bg-white flex"><b class="mr-2">${opt}.</b><span class="latex-content">${q.q_options[idx]}</span></div>`).join('')}</div>`;
+                else if (q.type === 'true_false') optionsHtml = `<div class="grid grid-cols-1 gap-2 mt-3">${['a','b','c','d'].map((opt, idx) => `<div class="p-2.5 border rounded-lg bg-white flex"><b class="mr-2">Ý ${opt}:</b><span class="latex-content">${q.q_options[idx]}</span></div>`).join('')}</div>`;
+              }
+              mediaHtml = `<div class="text-gray-800 text-sm mb-2 p-3.5 bg-white rounded-lg latex-content border">${q.q_text}${q.img_data ? `<img src="data:image/png;base64,${q.img_data}" class="max-h-60 object-contain mt-3 mx-auto block">` : ''}</div>${optionsHtml}`;
+              if (q.s_text || q.da_img_data) mediaHtml += `<div class="text-gray-800 text-xs p-3.5 bg-[#f1f8f5] rounded-lg latex-content border border-[#b6e3ce] mt-3"><b>Lời giải:</b><br>${q.s_text || ''}${q.da_img_data ? `<img src="data:image/png;base64,${q.da_img_data}" class="max-h-60 object-contain mt-2 mx-auto">` : ''}</div>`;
+            } else {
+              mediaHtml = `<img src="data:image/png;base64,${q.img_data}" class="max-h-32 object-contain my-2">${q.da_img_data ? `<img src="data:image/png;base64,${q.da_img_data}" class="max-h-40 border rounded mt-1">` : ''}`;
+            }
+            div.innerHTML = `<div class="flex justify-between mb-2"><span class="font-bold text-gray-800">Câu ${i+1}</span><span class="font-bold ${item.score > 0 ? 'text-[#0f8f5c]' : 'text-[#d32f2f]'}">+${item.score.toFixed(2)} đ</span></div>${mediaHtml}`;
+            container.appendChild(div);
+          });
+          setTimeout(() => { if (window.MathJax) MathJax.typesetPromise(); }, 100);
+        }
+      } catch (e) { customAlert("Lỗi nộp bài: " + e.message); }
+    };
+
+    /* --- LIVE TRACKING --- */
+    window.startLiveTracking = async () => {
+      if (!isFirebaseConfigured()) return customAlert("Lỗi: Firebase chưa được cấu hình.");
+      const examId = document.getElementById('live-exam-id').value.trim().toUpperCase();
+      if (!examId) return customAlert("Vui lòng nhập mã đề!");
+      const container = document.getElementById('live-tracking-container'), listContainer = document.getElementById('live-students-list');
+      container.classList.remove('hidden');
+      listContainer.innerHTML = '<p class="text-gray-500 italic text-center w-full py-4 animate-pulse">Đang kết nối hệ thống thời gian thực...</p>';
+      try {
+        const docSnap = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_exams', examId));
+        if (!docSnap.exists()) throw new Error("Mã đề không tồn tại!");
+        const qCount = docSnap.data().question_count;
+        if (liveUnsubscribe) { liveUnsubscribe(); liveUnsubscribe = null; }
+        liveUnsubscribe = onSnapshot(query(collection(db, 'artifacts', appId, 'public', 'data', 'itex_tracking', examId, 'sessions')), (snapshot) => {
+          let activeCount = 0, doneCount = 0;
+          if (snapshot.empty) {
+            document.getElementById('live-active-count').innerText = 0; document.getElementById('live-done-count').innerText = 0;
+            listContainer.innerHTML = '<p class="text-gray-500 italic text-center w-full py-4">Chưa có học sinh nào tham gia.</p>'; return;
+          }
+          let html = '';
+          snapshot.forEach(d => {
+            const data = d.data();
+            if (data.status === 'testing') activeCount++; if (data.status === 'completed') doneCount++;
+            const answeredCount = (data.progress || []).filter(x => x === true).length;
+            const pct = qCount > 0 ? (answeredCount / qCount) * 100 : 0;
+            const timeStr = data.updatedAt ? new Date(data.updatedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+            html += `<div class="bg-white rounded-xl border border-[#dce6e1] border-l-[5px] ${data.status === 'completed' ? 'border-l-gray-400 opacity-85' : 'border-l-[#0f8f5c]'} shadow-sm p-4 w-[280px] flex flex-col gap-2">
+              <div class="font-extrabold text-[#10241d] text-sm uppercase truncate">${data.name}</div>
+              <div class="text-xs text-[#51665e] mt-[-4px]">SBD: ${data.sbd || 'N/A'} - Lớp ${data.class_ || ''}</div>
+              <div class="w-full bg-[#e4ece8] rounded-full h-1.5 mt-1"><div class="bg-[#0f8f5c] h-1.5 rounded-full transition-all" style="width:${pct}%"></div></div>
+              <div class="flex justify-between text-xs font-semibold"><span>Đã làm ${answeredCount}/${qCount}</span><span class="${data.violation_count > 0 ? 'text-red-600' : 'text-[#51665e]'}">Vi phạm ${data.violation_count || 0}</span></div>
+              ${data.status === 'completed' ? `<div class="text-xs font-bold text-[#0f8f5c]">Đã nộp ${timeStr} • ${(data.score || 0).toFixed(2)} đ</div>` : ''}
+              <div class="mt-1"><button onclick="resetAttempt('${examId}', '${d.id}')" class="text-[11px] border border-[#dce6e1] rounded-lg px-3 py-1 hover:bg-[#ffebee] hover:text-[#d32f2f] font-bold">Cấp lại lượt</button></div>
+            </div>`;
+          });
+          document.getElementById('live-active-count').innerText = activeCount;
+          document.getElementById('live-done-count').innerText = doneCount;
+          listContainer.innerHTML = html;
+        });
+      } catch (e) { listContainer.innerHTML = `<p class="text-red-500 italic text-center py-4">Lỗi: ${e.message}</p>`; }
+    };
+
+    window.zoomLiveTracking = (delta) => {
+      window.liveTrackingZoomLevel = delta === 0 ? 1.0 : Math.max(0.5, Math.min(2.0, window.liveTrackingZoomLevel + delta));
+      const el = document.getElementById('live-students-list'), disp = document.getElementById('live-zoom-level-display');
+      if (el) { el.style.zoom = window.liveTrackingZoomLevel; }
+      if (disp) disp.innerText = Math.round(window.liveTrackingZoomLevel * 100) + '%';
+    };
+    window.resetAttempt = async (examId, sessionId) => {
+      if (!confirm("Xác nhận xóa bài và cấp lại lượt làm bài cho học sinh này?")) return;
+      try { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_tracking', examId, 'sessions', sessionId)); customAlert("Cấp lại lượt thành công!"); }
+      catch (e) { customAlert("Lỗi cấp lại lượt: " + e.message); }
+    };
+    window.forceSubmitAll = () => { customAlert("Tính năng tự chốt bài hoạt động dựa trên cấu hình 'Thời gian đóng đề' khi tạo đề thi."); };
+
+    /* --- KẾT QUẢ & BIỂU ĐỒ --- */
+    const renderScoreChart = (results) => {
+      const box = document.getElementById('results-chart-container'), canvas = document.getElementById('scoreChart');
+      if (!results.length) { box.classList.add('hidden'); return; }
+      box.classList.remove('hidden'); if (scoreChartInstance) scoreChartInstance.destroy();
+      const maxScore = Math.ceil(Math.max(...results.map(r => r.score)));
+      scoreChartInstance = new Chart(canvas, {
+        type: 'bar',
+        data: { labels: results.map(r => r.name), datasets: [{ label: 'Tổng Điểm', data: results.map(r => r.score), backgroundColor: '#0f8f5c', borderRadius: 6 }] },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, max: Math.min(10, Math.max(maxScore + 1, 10)) } }, plugins: { legend: { display: false } } }
+      });
+    };
+
+    const renderQuestionAnalysisChart = (results, examId) => {
+      const box = document.getElementById('question-chart-container'), canvas = document.getElementById('questionChart');
+      const sample = results.find(r => r.details && Array.isArray(r.details));
+      if (!sample) { box.classList.add('hidden'); return; }
+      box.classList.remove('hidden'); if (questionChartInstance) questionChartInstance.destroy();
+      const stats = Array.from({ length: sample.details.length }, () => ({ count: 0 }));
+      results.forEach(r => { if (r.details) r.details.forEach((ok, idx) => { if (ok) stats[idx].count++; }); });
+      questionChartInstance = new Chart(canvas, {
+        type: 'bar',
+        data: { labels: stats.map((_, i) => `Câu ${i + 1}`), datasets: [{ label: 'Số HS làm đúng', data: stats.map(s => s.count), backgroundColor: '#d97706', borderRadius: 6 }] },
+        options: {
+          responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } },
+          plugins: { legend: { display: false }, tooltip: { callbacks: { title: (ctx) => `Câu ${ctx[0].dataIndex + 1} (Bấm để xem đề bài)` } } },
+          onHover: (ev, el) => { ev.native.target.style.cursor = el.length > 0 ? 'pointer' : 'default'; },
+          onClick: (_, el) => { if (el.length > 0) window.showQuestionReviewChart(examId, el[0].index); }
+        }
+      });
+    };
+
+    window.showQuestionReviewChart = async (examId, qIndex) => {
+      const modal = document.getElementById('question-review-modal'), contentDiv = document.getElementById('review-modal-content');
+      document.getElementById('review-modal-title').innerHTML = `🔍 Chi tiết Câu ${qIndex + 1}`;
+      contentDiv.innerHTML = `<div class="flex flex-col justify-center items-center py-12"><div class="animate-spin rounded-full h-10 w-10 border-b-4 border-[#0f8f5c] mb-3"></div><p class="text-gray-500 font-medium">Đang tải câu hỏi...</p></div>`;
+      modal.classList.remove('hidden');
+      try {
+        const qDoc = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_questions', `${examId}_${qIndex}`));
+        if (!qDoc.exists()) { contentDiv.innerHTML = '<p class="text-red-500 text-center py-10 font-bold">Không tìm thấy dữ liệu câu hỏi.</p>'; return; }
+        const q = qDoc.data(); let mediaHtml = '';
+        if (q.is_latex) {
+          let opts = '';
+          if (q.q_options?.length) {
+            if (q.type === 'mcq') opts = `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 mt-4">${['A','B','C','D'].map((o, i) => `<div class="p-3 border-2 rounded-xl ${String(q.answer).toUpperCase()===o ? 'bg-[#ecfdf5] border-[#0f8f5c]' : 'bg-gray-50 border-gray-100'} flex"><b class="mr-2">${o}.</b><span class="latex-content">${q.q_options[i]}</span></div>`).join('')}</div>`;
+            else if (q.type === 'true_false') opts = `<div class="grid grid-cols-1 gap-2 mt-4">${['a','b','c','d'].map((o, i) => `<div class="p-3 border rounded-xl bg-gray-50 flex justify-between"><div><b class="mr-2">Ý ${o}:</b><span class="latex-content">${q.q_options[i]}</span></div><span class="font-bold text-[#0f8f5c]">${q.answers?.[i] || ''}</span></div>`).join('')}</div>`;
+          }
+          mediaHtml = `<div class="p-4 bg-[#f8fbf9] rounded-xl latex-content border">${q.q_text}${q.img_data ? `<img src="data:image/png;base64,${q.img_data}" class="max-h-64 mx-auto mt-3">` : ''}</div>${opts}`;
+          if (q.s_text || q.da_img_data) mediaHtml += `<div class="p-4 bg-[#f1f8f5] rounded-xl latex-content border border-[#b6e3ce] mt-4"><b>💡 Hướng dẫn giải:</b><br>${q.s_text || ''}${q.da_img_data ? `<img src="data:image/png;base64,${q.da_img_data}" class="max-h-64 mx-auto mt-2">` : ''}</div>`;
+        } else {
+          mediaHtml = `<div class="p-4 border rounded-xl bg-gray-50 mb-4"><img src="data:image/png;base64,${q.img_data}" class="w-full object-contain rounded bg-white"></div>${q.da_img_data ? `<div class="p-4 border rounded-xl bg-[#f1f8f5]"><img src="data:image/png;base64,${q.da_img_data}" class="w-full object-contain rounded bg-white"></div>` : ''}`;
+        }
+        contentDiv.innerHTML = mediaHtml;
+        setTimeout(() => { if (window.MathJax) MathJax.typesetPromise([contentDiv]); }, 100);
+      } catch (err) { contentDiv.innerHTML = `<p class="text-red-500 text-center py-10">Lỗi: ${err.message}</p>`; }
+    };
+
+    window.loadResults = async () => {
+      if (!isFirebaseConfigured()) return customAlert("Lỗi: Firebase chưa được cấu hình.");
+      const examId = document.getElementById('result-exam-id').value.trim().toUpperCase();
+      if (!examId) return customAlert("Vui lòng nhập mã đề");
+      const container = document.getElementById('results-table-container');
+      Array.from(container.children).forEach(child => {
+        if (child.id !== 'results-chart-container' && child.id !== 'question-chart-container' && child.id !== 'empty-results-text') child.remove();
+      });
+      document.getElementById('empty-results-text').classList.add('hidden');
+      try {
+        const docSnap = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itex_results', examId));
+        if (!docSnap.exists() || !(docSnap.data().results || []).length) {
+          document.getElementById('empty-results-text').classList.remove('hidden');
+          document.getElementById('results-chart-container').classList.add('hidden');
+          document.getElementById('question-chart-container').classList.add('hidden');
+          return;
+        }
+        const results = docSnap.data().results.sort((a, b) => b.score - a.score);
+        renderScoreChart(results); renderQuestionAnalysisChart(results, examId);
+        let html = `<div class="mb-4 flex justify-between items-center mt-5">
+          <span class="font-bold text-[#10241d]">Tổng: ${results.length} bài nộp</span>
+          <button onclick="exportExcel('${examId}')" class="btn text-xs">📤 Xuất Excel</button>
+        </div>
+        <div class="overflow-x-auto rounded-xl border border-[#dce6e1]">
+          <table class="min-w-full bg-white text-sm">
+            <thead class="bg-[#f2f7f4] text-[#203c31] text-xs uppercase">
+              <tr><th class="py-3 px-4 text-left">SBD</th><th class="py-3 px-4 text-left">Học sinh</th><th class="py-3 px-4 text-left">Lớp</th><th class="py-3 px-4 text-left">Trường</th><th class="py-3 px-4 text-center">Điểm</th><th class="py-3 px-4 text-center">Vi phạm</th><th class="py-3 px-4 text-center">Bắt đầu</th><th class="py-3 px-4 text-center">Làm bài</th><th class="py-3 px-4 text-right">Thời gian nộp</th></tr>
+            </thead><tbody class="divide-y divide-[#edf2ef]">`;
+        results.forEach(r => {
+          const st = r.startedAt && r.startedAt !== 'N/A' ? (() => { const d = new Date(r.startedAt); return `${d.getHours().toString().padStart(2,'0')}:${d.getMinutes().toString().padStart(2,'0')}`; })() : '-';
+          html += `<tr class="hover:bg-[#f8fbf9]">
+            <td class="py-3 px-4 font-semibold">${r.sbd || '-'}</td><td class="py-3 px-4 font-bold">${r.name}</td>
+            <td class="py-3 px-4">${r.class_}</td><td class="py-3 px-4">${r.school}</td>
+            <td class="py-3 px-4 text-center font-extrabold text-[#0f8f5c] text-base">${r.score.toFixed(2)}</td>
+            <td class="py-3 px-4 text-center font-bold ${r.violation_count > 0 ? 'text-[#d32f2f]' : 'text-gray-400'}">${r.violation_count || 0}</td>
+            <td class="py-3 px-4 text-center">${st}</td><td class="py-3 px-4 text-center font-semibold">${r.duration || '-'}</td>
+            <td class="py-3 px-4 text-right text-xs text-[#51665e]">${new Date(r.submittedAt).toLocaleString('vi-VN')}</td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+        const div = document.createElement('div'); div.innerHTML = html; container.appendChild(div);
+        window.currentResults = results;
+      } catch (e) { customAlert("Lỗi tải kết quả: " + e.message); }
+    };
+
+    window.exportExcel = (examId) => {
+      if (!window.currentResults) return;
+      const ws = XLSX.utils.json_to_sheet(window.currentResults.map(r => ({
+        "SBD": r.sbd || '-', "Họ Tên": r.name, "Lớp": r.class_, "Trường": r.school, "Điểm": r.score,
+        "Số lần vi phạm": r.violation_count || 0,
+        "Bắt đầu": r.startedAt && r.startedAt !== 'N/A' ? new Date(r.startedAt).toLocaleString('vi-VN') : '-',
+        "Thời gian làm bài": r.duration || '-',
+        "Thời gian nộp": new Date(r.submittedAt).toLocaleString('vi-VN')
+      })));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "KetQua");
+      XLSX.writeFile(wb, `KetQua_DiemThi_${examId}.xlsx`);
+    };
+  </script>
+</body>
+</html>
